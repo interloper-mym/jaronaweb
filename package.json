@@ -1,0 +1,8 @@
+{
+  "name": "scramjet-server",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "HOST=0.0.0.0 node server.js" }
+}

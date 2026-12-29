@@ -1,0 +1,208 @@
+diff --git a/src/frame/context.mjs b/src/frame/context.mjs
+index e8949fa..46fe50a 100644
+--- a/src/frame/context.mjs
++++ b/src/frame/context.mjs
+@@ -218,7 +218,10 @@ export function run_script(js) {
+ }
+ 
+ export function intercept_property(target, key, handler) {
+-  let descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(target), key);
++  //walk up the chain, since audio and video inherit src from HTMLMediaElement
++  let descriptor, proto = Object.getPrototypeOf(target);
++  while (proto && !(descriptor = Object.getOwnPropertyDescriptor(proto, key)))
++    proto = Object.getPrototypeOf(proto);
+   if (!descriptor) return;
+   Object.defineProperty(target, key, handler);
+   return descriptor;
+diff --git a/src/frame/network.mjs b/src/frame/network.mjs
+index b168d5a..6f086a5 100644
+--- a/src/frame/network.mjs
++++ b/src/frame/network.mjs
+@@ -33,6 +33,10 @@ export async function fetch(url, options) {
+     throw TypeError("Invalid URL");
+   }
+ 
++  options = {...options};
++  let sent = options.headers instanceof Headers ? Object.fromEntries(options.headers) : Array.isArray(options.headers) ? Object.fromEntries(options.headers) : {...options.headers};
++  if (/^http/.test(base_url) && !Object.keys(sent).some(k => k.toLowerCase() === "referer")) sent["Referer"] = String(base_url).split("#")[0];
++  options.headers = sent;
+   let fetch_data = await rpc_fetch(url.href, options);
+   let response = new Response(fetch_data.body);
+   for (let key in fetch_data.items) {
+diff --git a/src/frame/rewrite/form.mjs b/src/frame/rewrite/form.mjs
+index c87b7c4..bb85ce4 100644
+--- a/src/frame/rewrite/form.mjs
++++ b/src/frame/rewrite/form.mjs
+@@ -28,7 +28,7 @@ const form_action_html = `
+         post_data.body = url_params.toString();
+       }
+       else {
+-        new_url += String.fromCharCode(63) + url_params.toString();
++        new_url = new_url.split(String.fromCharCode(63))[0] + String.fromCharCode(63) + url_params.toString();
+       }
+       
+       top.postMessage({
+@@ -68,8 +68,8 @@ export function rewrite_form(form_element) {
+   })
+ 
+   let current_action = form_element.getAttribute("action");
+-  if (!current_action) return;
+-  form_element.setAttribute("action", current_action);
++  if (current_action?.startsWith("javascript:")) return;
++  form_element.setAttribute("action", current_action || ctx.location.href.split("#")[0]);
+ 
+   if (form_element.method === "post") {
+     form_element.method = "get";
+diff --git a/src/frame/rewrite/media.mjs b/src/frame/rewrite/media.mjs
+index 92c9dcd..7838498 100644
+--- a/src/frame/rewrite/media.mjs
++++ b/src/frame/rewrite/media.mjs
+@@ -13,18 +13,22 @@ export function rewrite_media(media_element) {
+   }
+ 
+   let media_url = "";
++  let pending = null;
++  let load_id = 0;
+   let fetch_src = async (value) => {
++    let id = ++load_id;
+     media_element.setAttribute("__src", value);
+     media_url = convert_url(value, ctx.location.href);
+     let response = await network.fetch(media_url);
+     let media_blob = await response.blob();
++    if (id !== load_id) return;
+     let blob_url = URL.createObjectURL(media_blob);
+     media_element.src = blob_url;
+ 
+     //if this is a source element for a media element, we should load the video
+     if (media_element instanceof HTMLSourceElement) {
+       let parent = media_element.parentNode;
+-      while (parent && !(parent instanceof HTMLVideoElement))
++      while (parent && !(parent instanceof HTMLMediaElement))
+         parent = parent.parentNode;
+       if (!parent) 
+         return;
+@@ -43,11 +47,20 @@ export function rewrite_media(media_element) {
+         src_descriptor.set.call(media_element, value);
+       else {
+         media_element.src = "";
+-        fetch_src(value);
++        let p = pending = fetch_src(value).catch(e => console.warn("media failed", value, e)).finally(() => {if (pending === p) pending = null;});
+       }
+     }
+   });
+ 
++  if (media_element instanceof HTMLMediaElement) {
++    let {play, load} = HTMLMediaElement.prototype;
++    media_element.play = async () => {
++      while (pending) await pending;
++      return play.call(media_element);
++    };
++    media_element.load = () => { if (!pending) load.call(media_element); };
++  }
++
+   media_element.addEventListener("error", (event) =>  {
+     if (!src_descriptor || src_descriptor.get.call(media_element) === "") {
+       event.stopImmediatePropagation();
+diff --git a/src/frame/rewrite/script.mjs b/src/frame/rewrite/script.mjs
+index fecf4b1..61e7cd8 100644
+--- a/src/frame/rewrite/script.mjs
++++ b/src/frame/rewrite/script.mjs
+@@ -37,8 +37,18 @@ export async function rewrite_script(script_element) {
+   async function download_src() {
+     script_element.setAttribute("__src", script_url);
+     let src_url = convert_url(script_url, ctx.location.href);
+-    let response = await network.fetch(src_url);
+-    script_text = await response.text();
++    try {
++      script_text = await Promise.race([
++        network.fetch(src_url).then(r => r.ok ? r.text() : ""),
++        new Promise((_, reject) => setTimeout(() => reject(new Error("script timed out: " + src_url)), 10000))
++      ]);
++    }
++    catch (e) {
++      console.warn(e);
++      script_text = "";
++      script_element.dispatchEvent(new Event("error"));
++      return;
++    }
+ 
+     if (loader.is_loaded) {
+       run_script();
+diff --git a/src/host/controller.mjs b/src/host/controller.mjs
+index 9427774..aebdaf1 100644
+--- a/src/host/controller.mjs
++++ b/src/host/controller.mjs
+@@ -68,6 +68,7 @@ export class ProxyFrame {
+     this.iframe = document.createElement("iframe");
+     this.iframe.sandbox = "allow-scripts allow-forms allow-modals allow-pointer-lock";
+     this.iframe.allowFullscreen = true;
++    this.iframe.allow = "autoplay; fullscreen";
+     this.iframe.setAttribute("frame-id", this.id);
+ 
+     iframes[this.id] = this;
+@@ -80,6 +81,8 @@ export class ProxyFrame {
+     this.on_navigate = () => {};
+     this.on_load = () => {};
+     this.on_url_change = () => {};
++    this.on_download = () => {};
++    this.nav_id = 0;
+ 
+     this.special_pages = {};
+     this.site_settings = [];
+@@ -100,12 +103,9 @@ export class ProxyFrame {
+     }
+ 
+     console.log("navigating to", url);
+-    this.url = new URL(url);
+-    
+-    this.iframe.style.backgroundColor = "#222222";
+-    this.on_navigate();
+-    this.iframe.src = get_frame_bundle();
+-    network.clean_ws_connections(this.id);
++    let nav_id = ++this.nav_id;
++    let referer = this.url?.href;
++    this.on_navigate(url);
+ 
+     let html = null;
+     let error = false;
+@@ -115,7 +115,7 @@ export class ProxyFrame {
+     }
+     else {
+       try {
+-        let options = {};
++        let options = {headers: {}};
+         if (form_data) {
+           console.log("placing post request:", form_data);
+           options = {
+@@ -124,15 +124,30 @@ export class ProxyFrame {
+             body: form_data.body
+           }
+         }
++        if (referer && /^http/.test(referer)) options.headers["Referer"] = referer.split("#")[0];
+         let response = await network.session.fetch(url, options);
++        let type = (response.headers.get("content-type") || "text/html").split(";")[0].trim().toLowerCase();
++        let attachment = /^\s*attachment/i.test(response.headers.get("content-disposition") || "");
++        if (attachment || !/^(text\/|application\/(xhtml\+xml|xml|json))/.test(type)) {
++          let blob = await response.blob();
++          this.on_download({url: response.url || url, blob, type, disposition: response.headers.get("content-disposition") || "", status: response.status});
++          return;
++        }
+         html = await response.text();
+-        url = response.url;
++        if (!/html|xml/.test(type)) html = "<pre>" + html.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</pre>";
++        let hash = new URL(url).hash;
++        url = response.url || url;
++        if (hash && !url.includes("#")) url += hash;
+       }
+       catch (e) {
+         error = util.format_error(e);
+       }  
+     }
++    if (nav_id !== this.nav_id) return; //a newer navigation took over
+     this.url = new URL(url);
++    this.iframe.style.backgroundColor = "#222222";
++    this.iframe.src = get_frame_bundle();
++    network.clean_ws_connections(this.id);
+     
+     let settings = this.site_settings.find((item) => {
+       return item.hostname.test(this.url.hostname);
