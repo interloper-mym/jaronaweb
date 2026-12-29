@@ -1,4 +1,6 @@
-# Single-file web proxy
+# jaronaweb
+
+A single-file web proxy.
 
 `proxy.html` is the proxy, and `server.js` is the server it fetches through. It combines two open source engines:
 
@@ -7,18 +9,14 @@
 
 ## Run it
 
-You need [Node.js](https://nodejs.org) 20 or newer. There is nothing to install.
+You need [Node.js](https://nodejs.org) 20 or newer.
 
-1. Run `node server.js`
-2. Open `proxy.html`
+- **Windows:** download `start.bat` and double-click it.
+- **Mac or Linux:** download `start.sh` and run `sh start.sh`
 
-To run the server straight from GitHub (use Command Prompt or Git Bash on Windows):
+It gets the latest server from this repo, starts it on your computer and opens the proxy. Keep the window open while you browse.
 
-```
-curl -sL https://raw.githubusercontent.com/interloper-mym/jaronaweb/main/server.js | node -
-```
-
-`proxy.html` also accepts any `wss://` Wisp server in place of `server.js`, using Sandstone only.
+You can also use the page at https://interloper-mym.github.io/jaronaweb/ or a local copy of `proxy.html`. Both need the server running, or any `wss://` Wisp server (Sandstone only).
 
 ## Settings
 

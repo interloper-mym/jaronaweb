@@ -52,7 +52,7 @@ select{font:inherit;color:inherit;border:1px solid var(--line);border-radius:8px
   <button id="settings">Home</button>
 </div>
 <main>
-  <iframe id="frame" title="Proxied page" allow="fullscreen; autoplay; clipboard-read; clipboard-write; gamepad" allowfullscreen style="visibility:hidden"></iframe>
+  <iframe id="frame" title="Proxied page" allow="local-network-access; loopback-network; fullscreen; autoplay; clipboard-read; clipboard-write; gamepad" allowfullscreen style="visibility:hidden"></iframe>
   <section id="panel"><div>
     <h1>Where to?</h1>
     <div class="tiles">
@@ -194,7 +194,7 @@ function connect(){
   // one quick knock so a dead server is reported here and not as a broken page
   const mine = wisp, ws = new WebSocket(wisp); ws.binaryType = "arraybuffer";
   clearTimeout(timer);
-  const fail = () => { if (wisp !== mine || settled) return; clearTimeout(timer); status("No answer from " + $("server").value + ".\nCheck that server.js is running (node server.js), then press Connect.", "bad"); };
+  const fail = () => { if (wisp !== mine || settled) return; clearTimeout(timer); status("No answer from " + $("server").value + ".\nStart the server (start.bat, or node server.js), then press Connect. If your browser asks to reach devices on your network, allow it.", "bad"); };
   timer = setTimeout(fail, 10000);
   ws.onerror = fail;
   ws.onmessage = async () => {
